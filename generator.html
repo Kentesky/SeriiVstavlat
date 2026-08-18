@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Генератор каталога плеера</title>
+<style>
+  :root{--bg:#0e0e0e;--card:#1a1a1a;--line:#2c2c2c;--accent:#f60;--text:#eee;--sub:#999;}
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:0;padding:24px;}
+  h1{font-size:20px;margin:0 0 4px}
+  .hint{color:var(--sub);font-size:13px;margin:0 0 20px}
+  .wrap{max-width:900px;margin:0 auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .series-card{border-left:3px solid var(--accent)}
+  .ep-card{background:#151515;border:1px solid #262626;border-radius:8px;padding:12px;margin:10px 0 10px 0}
+  label{display:block;font-size:12px;color:var(--sub);margin:8px 0 4px}
+  input[type=text]{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:#111;color:var(--text);font-size:14px}
+  input[type=text]:focus{outline:1px solid var(--accent)}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  .row > div{flex:1;min-width:220px}
+  .btn{background:var(--accent);color:#111;border:none;border-radius:6px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer}
+  .btn:hover{opacity:.9}
+  .btn.secondary{background:#2a2a2a;color:var(--text)}
+  .btn.danger{background:#3a1414;color:#ff8080}
+  .btn.small{padding:5px 10px;font-size:12px}
+  .top-actions{display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap}
+  .lang-row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .lang-row input[type=text]{flex:1}
+  .lang-row .lang-name{max-width:90px;flex:0 0 90px}
+  .ep-header{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .ep-header b{font-size:14px}
+  .series-header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+  .series-header input[type=text]{font-size:15px;font-weight:600;max-width:320px}
+  .muted{color:var(--sub);font-size:12px}
+  .footer{display:flex;gap:10px;align-items:center;margin-top:24px;flex-wrap:wrap}
+  textarea{width:100%;height:220px;background:#0a0a0a;color:#9f9;font-family:monospace;font-size:12px;border-radius:8px;border:1px solid var(--line);padding:10px;margin-top:12px;display:none}
+  .status{font-size:13px;color:#7fdc7f;margin-left:6px}
+  .status.err{color:#ff8080}
+  .file-info{font-size:12px;color:var(--sub);margin-top:2px}
+  input[type=file]{display:none}
+  .fileBtn{display:inline-block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Генератор каталога плеера</h1>
+  <p class="hint">Загрузите текущий рабочий файл плеера, отредактируйте сериалы/серии/ссылки в удобной форме и скачайте обновлённый файл. Больше не нужно вручную редактировать код.</p>
+
+  <div class="top-actions">
+    <label class="btn secondary fileBtn">📂 Загрузить player.js
+      <input type="file" id="fileInput" accept=".js">
+    </label>
+    <span id="loadStatus" class="status"></span>
+  </div>
+
+  <div id="seriesList"></div>
+
+  <div class="top-actions">
+    <button class="btn secondary" id="addSeriesBtn">+ Добавить сериал</button>
+  </div>
+
+  <div class="footer">
+    <button class="btn" id="buildBtn">⬇ Собрать и скачать player.js</button>
+    <span id="buildStatus" class="status"></span>
+  </div>
+
+  <textarea id="preview" readonly placeholder="Здесь появится текст нового блока каталога после сборки"></textarea>
+</div>
+
+<script>
+/* ============================================================
+   Модель данных: массив сериалов, у каждого — массив серий,
+   у каждой серии — ссылка на видео и объект { Язык: ссылка на субтитры }
+   ============================================================ */
+let DATA = [];
+let originalFileText = null;   // полный текст загруженного player.js
+let catalogStart = -1, catalogEnd = -1;  // границы старого блока CATALOG в файле
+
+const seriesListEl = document.getElementById("seriesList");
+
+function uid(){ return Math.random().toString(36).slice(2, 9); }
+
+function defaultSeries(){
+  return { id: uid(), name: "Новый сериал", episodes: [defaultEpisode()] };
+}
+function defaultEpisode(){
+  return { id: uid(), name: "Серия 1", video: "", subs: [{ id: uid(), lang: "TUR", url: "" }, { id: uid(), lang: "РУС", url: "" }] };
+}
+
+function render(){
+  seriesListEl.innerHTML = "";
+  DATA.forEach((s, si) => seriesListEl.appendChild(renderSeries(s, si)));
+}
+
+function renderSeries(s, si){
+  const card = document.createElement("div");
+  card.className = "card series-card";
+
+  const header = document.createElement("div");
+  header.className = "series-header";
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.value = s.name;
+  nameInput.oninput = () => { s.name = nameInput.value; };
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn danger small";
+  delBtn.textContent = "Удалить сериал";
+  delBtn.onclick = () => {
+    if (!confirm('Удалить сериал "' + s.name + '" и все его серии?')) return;
+    DATA = DATA.filter(x => x.id !== s.id);
+    render();
+  };
+
+  header.appendChild(nameInput);
+  header.appendChild(delBtn);
+  card.appendChild(header);
+
+  const epWrap = document.createElement("div");
+  s.episodes.forEach(ep => epWrap.appendChild(renderEpisode(s, ep)));
+  card.appendChild(epWrap);
+
+  const addEpBtn = document.createElement("button");
+  addEpBtn.className = "btn secondary small";
+  addEpBtn.textContent = "+ Добавить серию";
+  addEpBtn.onclick = () => { s.episodes.push(defaultEpisode()); render(); };
+  card.appendChild(addEpBtn);
+
+  return card;
+}
+
+function renderEpisode(s, ep){
+  const box = document.createElement("div");
+  box.className = "ep-card";
+
+  const header = document.createElement("div");
+  header.className = "ep-header";
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.style.maxWidth = "200px";
+  nameInput.value = ep.name;
+  nameInput.oninput = () => { ep.name = nameInput.value; };
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn danger small";
+  delBtn.textContent = "Удалить серию";
+  delBtn.onclick = () => {
+    s.episodes = s.episodes.filter(x => x.id !== ep.id);
+    render();
+  };
+
+  header.appendChild(nameInput);
+  header.appendChild(delBtn);
+  box.appendChild(header);
+
+  const videoLabel = document.createElement("label");
+  videoLabel.textContent = "Ссылка на видео";
+  box.appendChild(videoLabel);
+  const videoInput = document.createElement("input");
+  videoInput.type = "text";
+  videoInput.placeholder = "https://.../file.mp4";
+  videoInput.value = ep.video;
+  videoInput.oninput = () => { ep.video = videoInput.value; };
+  box.appendChild(videoInput);
+
+  const subsLabel = document.createElement("label");
+  subsLabel.textContent = "Озвучки / субтитры (название языка + ссылка на .srt/.vtt)";
+  box.appendChild(subsLabel);
+
+  const subsWrap = document.createElement("div");
+  ep.subs.forEach(sub => subsWrap.appendChild(renderSub(ep, sub, subsWrap)));
+  box.appendChild(subsWrap);
+
+  const addSubBtn = document.createElement("button");
+  addSubBtn.className = "btn secondary small";
+  addSubBtn.textContent = "+ Добавить язык";
+  addSubBtn.style.marginTop = "6px";
+  addSubBtn.onclick = () => {
+    const sub = { id: uid(), lang: "", url: "" };
+    ep.subs.push(sub);
+    subsWrap.appendChild(renderSub(ep, sub, subsWrap));
+  };
+  box.appendChild(addSubBtn);
+
+  return box;
+}
+
+function renderSub(ep, sub, subsWrap){
+  const row = document.createElement("div");
+  row.className = "lang-row";
+
+  const langInput = document.createElement("input");
+  langInput.type = "text";
+  langInput.className = "lang-name";
+  langInput.placeholder = "TUR";
+  langInput.value = sub.lang;
+  langInput.oninput = () => { sub.lang = langInput.value; };
+
+  const urlInput = document.createElement("input");
+  urlInput.type = "text";
+  urlInput.placeholder = "https://.../file.srt";
+  urlInput.value = sub.url;
+  urlInput.oninput = () => { sub.url = urlInput.value; };
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn danger small";
+  delBtn.textContent = "✕";
+  delBtn.onclick = () => {
+    ep.subs = ep.subs.filter(x => x.id !== sub.id);
+    row.remove();
+  };
+
+  row.appendChild(langInput);
+  row.appendChild(urlInput);
+  row.appendChild(delBtn);
+  return row;
+}
+
+document.getElementById("addSeriesBtn").onclick = () => { DATA.push(defaultSeries()); render(); };
+
+/* ============================================================
+   Загрузка существующего player.js: находим блок CATALOG,
+   парсим его безопасно (Function, без eval на всей странице),
+   заполняем форму текущими данными.
+   ============================================================ */
+function setLoadStatus(msg, isErr){
+  const el = document.getElementById("loadStatus");
+  el.textContent = msg;
+  el.className = "status" + (isErr ? " err" : "");
+}
+
+document.getElementById("fileInput").onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      parseFile(reader.result);
+      setLoadStatus("Загружено: " + file.name + " — найдено сериалов: " + DATA.length, false);
+      render();
+    } catch (err) {
+      setLoadStatus("Не получилось разобрать файл: " + err.message, true);
+    }
+  };
+  reader.readAsText(file);
+};
+
+function parseFile(text){
+  originalFileText = text;
+
+  const startMarker = "const CATALOG = [";
+  const startIdx = text.indexOf(startMarker);
+  if (startIdx === -1) throw new Error("в файле не найден блок const CATALOG = [ ... ]");
+
+  // ищем закрывающую скобку массива, считая вложенность [ ] { }
+  let depth = 0, i = startIdx + startMarker.length - 1; // стоим на первой '['
+  let endIdx = -1;
+  for (; i < text.length; i++){
+    const ch = text[i];
+    if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}"){
+      depth--;
+      if (depth === 0 && ch === "]"){ endIdx = i; break; }
+    }
+  }
+  if (endIdx === -1) throw new Error("не получилось найти конец массива CATALOG");
+
+  // конец statement — включая точку с запятой, если она сразу следует
+  let stmtEnd = endIdx + 1;
+  if (text[stmtEnd] === ";") stmtEnd++;
+
+  catalogStart = startIdx;
+  catalogEnd = stmtEnd;
+
+  const arrayLiteral = text.slice(startIdx + "const CATALOG = ".length, stmtEnd).replace(/;\s*$/, "");
+
+  // безопасный разбор объектного литерала без доступа к странице
+  // eslint-disable-next-line no-new-func
+  const parsed = Function('"use strict"; return (' + arrayLiteral + ');')();
+
+  DATA = parsed.map(s => ({
+    id: uid(),
+    name: s.name || "",
+    episodes: (s.episodes || []).map(ep => ({
+      id: uid(),
+      name: ep.name || "",
+      video: ep.video || "",
+      subs: Object.entries(ep.subs || {}).map(([lang, url]) => ({ id: uid(), lang, url }))
+    }))
+  }));
+}
+
+/* ============================================================
+   Сборка: превращаем DATA обратно в текст CATALOG и вклеиваем
+   в оригинальный файл на месте старого блока.
+   ============================================================ */
+function jsStr(v){
+  return JSON.stringify(String(v));
+}
+
+function buildCatalogText(){
+  const seriesTexts = DATA.map(s => {
+    const epTexts = s.episodes.map(ep => {
+      const subsTexts = ep.subs
+        .filter(sub => sub.lang.trim() !== "")
+        .map(sub => "        " + jsStr(sub.lang.trim()) + ": " + jsStr(sub.url.trim()) + ",")
+        .join("\n");
+      return (
+        "    { name: " + jsStr(ep.name.trim()) + ",\n" +
+        "      video: " + jsStr(ep.video.trim()) + ",\n" +
+        "      subs: {\n" + subsTexts + "\n      }\n" +
+        "    }"
+      );
+    }).join(",\n");
+    return (
+      "  { name: " + jsStr(s.name.trim()) + ", episodes: [\n" + epTexts + "\n  ]}"
+    );
+  }).join(",\n\n");
+
+  return "const CATALOG = [\n" + seriesTexts + "\n];";
+}
+
+function setBuildStatus(msg, isErr){
+  const el = document.getElementById("buildStatus");
+  el.textContent = msg;
+  el.className = "status" + (isErr ? " err" : "");
+}
+
+document.getElementById("buildBtn").onclick = () => {
+  try {
+    if (!originalFileText) throw new Error("сначала загрузите файл player.js кнопкой выше");
+    if (DATA.length === 0) throw new Error("добавьте хотя бы один сериал");
+
+    for (const s of DATA){
+      if (!s.name.trim()) throw new Error("у одного из сериалов не указано название");
+      if (s.episodes.length === 0) throw new Error('у сериала "' + s.name + '" нет ни одной серии');
+      for (const ep of s.episodes){
+        if (!ep.video.trim()) throw new Error('у серии "' + ep.name + '" (сериал "' + s.name + '") не указана ссылка на видео');
+      }
+    }
+
+    const newCatalog = buildCatalogText();
+    const newFileText = originalFileText.slice(0, catalogStart) + newCatalog + originalFileText.slice(catalogEnd);
+
+    document.getElementById("preview").style.display = "block";
+    document.getElementById("preview").value = newCatalog;
+
+    const blob = new Blob([newFileText], { type: "text/javascript;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "player.js";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    setBuildStatus("Готово — файл player.js скачан", false);
+  } catch (err) {
+    setBuildStatus("Ошибка: " + err.message, true);
+  }
+};
+
+render();
+</script>
+</body>
+</html>
